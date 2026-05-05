@@ -1,0 +1,280 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Calendar, Moon, Sun, Clock, User, AlertCircle, RefreshCcw, MapPin } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, doc, getDoc, setDoc, updateDoc, increment, onSnapshot } from 'firebase/firestore';
+
+// --- Firebase Configuration ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'age-calculator-v1';
+
+const getTodayString = () => new Date().toISOString().split("T")[0];
+
+/**
+ * ResultCard Component
+ */
+function ResultCard({ label, value, isDarkMode }) {
+  const displayValue = typeof value === 'number' ? value : 0;
+  return (
+    <div className={`p-4 rounded-2xl border text-center transition-all ${
+      isDarkMode ? 'bg-zinc-800/40 border-zinc-800 hover:border-zinc-700' : 'bg-white border-zinc-100 shadow-sm hover:shadow-md'
+    }`}>
+      <span className="block text-2xl font-black text-indigo-500 leading-none">{displayValue}</span>
+      <span className={`text-[10px] uppercase font-bold tracking-tighter mt-1 block ${isDarkMode ? 'text-zinc-500' : 'text-zinc-400'}`}>{label}</span>
+    </div>
+  );
+}
+
+export default function App() {
+  const [dob, setDob] = useState('');
+  const [targetDate, setTargetDate] = useState(getTodayString());
+  const [age, setAge] = useState(null);
+  const [error, setError] = useState('');
+  const [isDarkMode, setIsDarkMode] = useState(false);
+  const [visitorCount, setVisitorCount] = useState(0);
+  const [user, setUser] = useState(null);
+
+  // --- Theme Logic ---
+  useEffect(() => {
+    const savedTheme = localStorage.getItem('theme');
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const dark = savedTheme === 'dark' || (!savedTheme && prefersDark);
+    
+    setIsDarkMode(dark);
+    if (dark) {
+      document.documentElement.classList.add('dark');
+      document.documentElement.style.colorScheme = 'dark';
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.style.colorScheme = 'light';
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const newTheme = !isDarkMode;
+    setIsDarkMode(newTheme);
+    if (newTheme) {
+      document.documentElement.classList.add('dark');
+      document.documentElement.style.colorScheme = 'dark';
+      localStorage.setItem('theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      document.documentElement.style.colorScheme = 'light';
+      localStorage.setItem('theme', 'light');
+    }
+  };
+
+  // --- Auth & Visitor Logic ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Authentication failed:", err);
+      }
+    };
+    initAuth();
+    const unsubscribeAuth = onAuthStateChanged(auth, (u) => { if (u) setUser(u); });
+    return () => unsubscribeAuth();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const statsRef = doc(db, 'artifacts', appId, 'public', 'data', 'stats', 'global');
+    const incrementVisitors = async () => {
+      try {
+        const snap = await getDoc(statsRef);
+        if (snap.exists()) {
+          await updateDoc(statsRef, { count: increment(1) });
+        } else {
+          await setDoc(statsRef, { count: 1 });
+        }
+      } catch (err) {}
+    };
+    incrementVisitors();
+    const unsubscribeStats = onSnapshot(statsRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setVisitorCount(docSnap.data().count || 0);
+      }
+    }, (err) => {});
+    return () => unsubscribeStats();
+  }, [user]);
+
+  // --- Age Calculation Logic ---
+  const calculateAge = useCallback((birthStr, targetStr) => {
+    if (!birthStr || !targetStr) {
+      setAge(null);
+      return;
+    }
+
+    const birthDate = new Date(birthStr);
+    const refDate = new Date(targetStr);
+
+    if (birthDate > refDate) {
+      setError("Birth date cannot be after the target date.");
+      setAge(null);
+      return;
+    }
+
+    setError('');
+
+    let years = refDate.getFullYear() - birthDate.getFullYear();
+    let months = refDate.getMonth() - birthDate.getMonth();
+    let days = refDate.getDate() - birthDate.getDate();
+
+    if (days < 0) {
+      months--;
+      const prevMonth = new Date(refDate.getFullYear(), refDate.getMonth(), 0);
+      days += prevMonth.getDate();
+    }
+
+    if (months < 0) {
+      years--;
+      months += 12;
+    }
+
+    const diffTime = Math.abs(refDate - birthDate);
+    const totalDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+
+    setAge({ years, months, days, totalDays });
+  }, []);
+
+  // Recalculate whenever inputs change
+  useEffect(() => {
+    calculateAge(dob, targetDate);
+  }, [dob, targetDate, calculateAge]);
+
+  const resetForm = () => {
+    setDob('');
+    setTargetDate(getTodayString());
+    setAge(null);
+    setError('');
+  };
+
+  return (
+    <div className={`min-h-screen transition-colors duration-500 flex flex-col items-center justify-center p-4 ${isDarkMode ? 'bg-zinc-950 text-zinc-100' : 'bg-zinc-50 text-zinc-900'}`}>
+      
+      {/* Header Info Bar */}
+      <div className="absolute top-6 right-6 flex items-center gap-4">
+        <div className={`hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold border ${isDarkMode ? 'bg-zinc-900 border-zinc-800 text-zinc-400' : 'bg-white border-zinc-200 text-zinc-500 shadow-sm'}`}>
+          <User size={12} />
+          <span>{Number(visitorCount).toLocaleString()} visitors</span>
+        </div>
+        <button 
+          onClick={toggleTheme}
+          className={`p-2.5 rounded-xl border transition-all hover:scale-110 active:scale-95 ${isDarkMode ? 'bg-zinc-900 border-zinc-800 text-yellow-400' : 'bg-white border-zinc-200 text-indigo-600 shadow-sm'}`}
+          aria-label="Toggle theme"
+        >
+          {isDarkMode ? <Sun size={20} /> : <Moon size={20} />}
+        </button>
+      </div>
+
+      <main className="w-full max-w-md">
+        <div className={`relative overflow-hidden rounded-3xl border p-6 sm:p-8 transition-all duration-300 ${isDarkMode ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200 shadow-xl'}`}>
+          
+          <div className="mb-6 text-center">
+            <div className={`inline-flex items-center justify-center w-14 h-14 rounded-2xl mb-4 ${isDarkMode ? 'bg-indigo-500/10 text-indigo-400' : 'bg-indigo-50 text-indigo-600'}`}>
+              <Calendar size={28} />
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight">Age Calculator</h1>
+            <p className={`mt-1 text-sm ${isDarkMode ? 'text-zinc-400' : 'text-zinc-500'}`}>Calculate life spans relative to any date.</p>
+          </div>
+
+          <div className="space-y-5">
+            {/* DOB Input */}
+            <div className="relative">
+              <label htmlFor="dob" className={`block text-[10px] font-bold uppercase tracking-widest mb-2 ${isDarkMode ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                Date of Birth
+              </label>
+              <div className="relative">
+                <input
+                  type="date"
+                  id="dob"
+                  value={dob}
+                  onChange={(e) => setDob(e.target.value)}
+                  className={`w-full p-4 rounded-xl text-lg font-medium outline-none transition-all border ${
+                    isDarkMode 
+                    ? 'bg-zinc-800 border-zinc-700 focus:border-indigo-500 text-white' 
+                    : 'bg-zinc-50 border-zinc-200 focus:border-indigo-400 text-zinc-900'
+                  }`}
+                />
+                {!dob && <Clock size={18} className="absolute right-4 top-1/2 -translate-y-1/2 opacity-30" />}
+              </div>
+            </div>
+
+            {/* Target Date Input */}
+            <div className="relative">
+              <div className="flex justify-between items-center mb-2">
+                <label htmlFor="target" className={`block text-[10px] font-bold uppercase tracking-widest ${isDarkMode ? 'text-zinc-500' : 'text-zinc-400'}`}>
+                  Age at Date
+                </label>
+                <button 
+                  onClick={() => setTargetDate(getTodayString())}
+                  className="text-[10px] font-bold text-indigo-500 uppercase hover:underline"
+                >
+                  Reset to Today
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type="date"
+                  id="target"
+                  value={targetDate}
+                  onChange={(e) => setTargetDate(e.target.value)}
+                  className={`w-full p-4 rounded-xl text-lg font-medium outline-none transition-all border ${
+                    isDarkMode 
+                    ? 'bg-zinc-800 border-zinc-700 focus:border-indigo-500 text-white' 
+                    : 'bg-zinc-50 border-zinc-200 focus:border-indigo-400 text-zinc-900'
+                  }`}
+                />
+                <MapPin size={18} className="absolute right-4 top-1/2 -translate-y-1/2 opacity-30 text-indigo-500" />
+              </div>
+            </div>
+
+            {error && (
+              <div className="flex items-center gap-2 p-3 rounded-lg text-sm bg-red-500/10 text-red-500 border border-red-500/20 animate-in fade-in slide-in-from-top-1">
+                <AlertCircle size={16} />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Results */}
+            <div className={`space-y-4 transition-all duration-500 ${age ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4 pointer-events-none h-0 overflow-hidden'}`}>
+              <div className="grid grid-cols-3 gap-3">
+                <ResultCard label="Years" value={age?.years} isDarkMode={isDarkMode} />
+                <ResultCard label="Months" value={age?.months} isDarkMode={isDarkMode} />
+                <ResultCard label="Days" value={age?.days} isDarkMode={isDarkMode} />
+              </div>
+
+              <div className={`p-4 rounded-2xl border text-center ${isDarkMode ? 'bg-zinc-950/50 border-zinc-800' : 'bg-zinc-50 border-zinc-100'}`}>
+                <span className={`block text-xs font-medium uppercase tracking-widest mb-1 ${isDarkMode ? 'text-zinc-500' : 'text-zinc-400'}`}>Total Days Elapsed</span>
+                <span className="text-2xl font-bold text-indigo-500">{age?.totalDays?.toLocaleString()}</span>
+              </div>
+
+              <button 
+                onClick={resetForm}
+                className={`w-full flex items-center justify-center gap-2 p-3 text-sm font-medium rounded-xl transition-colors ${
+                  isDarkMode ? 'hover:bg-zinc-800 text-zinc-400' : 'hover:bg-zinc-100 text-zinc-500'
+                }`}
+              >
+                <RefreshCcw size={14} />
+                Clear All
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <footer className={`mt-8 text-center text-xs font-medium tracking-tight ${isDarkMode ? 'text-zinc-600' : 'text-zinc-400'}`}>
+          FR | PRECISION AGE TRACKER • 2026
+        </footer>
+      </main>
+    </div>
+  );
+}
